@@ -122,7 +122,8 @@ export default async function GuidePage() {
 
         <Setting name="Election cycle" meta={`default Current (${CURRENT_CYCLE.label})`}>
           Florida files a whole cycle under its general-election id, so a contribution dated 2023
-          for the {CURRENT_CYCLE.label} election is a {CURRENT_CYCLE.label} row. Three buttons
+          for the {CURRENT_CYCLE.label} election is a {CURRENT_CYCLE.label} row. A special
+          election counts toward the general cycle its election day falls in. Three buttons
           cover Current ({CURRENT_CYCLE.label}), Previous ({PREVIOUS_CYCLE.label}) and All; the
           dropdown below them reaches every cycle back to 2000. Select &quot;All&quot; to see connections for all available history.
         </Setting>

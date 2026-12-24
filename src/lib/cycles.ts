@@ -14,6 +14,12 @@
  * a filing made late in one cycle for the *next* election lands in the wrong
  * bucket — but excluding them from every filter would make county races vanish
  * from a filtered graph, which is a worse answer than an occasional stray row.
+ *
+ * A special election has its own id, such as `20270406-S01`, and its rows keep
+ * it. Everywhere a reader picks a cycle, the special counts toward the general
+ * cycle its election day falls in. The committees that fund a special raise
+ * their own money under the general id, so a special held apart would stop
+ * every trace at its first donor.
  */
 
 import { sql } from 'drizzle-orm';
@@ -54,6 +60,39 @@ export const CYCLES: Cycle[] = [
   { id: '20021105-GEN', label: '2002', date: '2002-11-05' },
   { id: '20001107-GEN', label: '2000', date: '2000-11-07' },
 ];
+
+/**
+ * The special elections the database holds.
+ *
+ * The state lists a few filings under a special and again under a general, so
+ * the ingest compares every state row with the elections named here. An id has
+ * to be on this list before `ingest cycle` will load it.
+ */
+export const SPECIAL_ELECTIONS: { id: string; races: string }[] = [
+  { id: '20270406-S02', races: 'House 111 and 112' },
+  { id: '20270406-S01', races: 'Senate 39' },
+  { id: '20261103-S01', races: 'Senate 21' },
+  { id: '20260324-S03', races: 'House 51' },
+  { id: '20260324-S02', races: 'House 52' },
+  { id: '20260324-S01', races: 'Senate 14 and House 87' },
+];
+
+/** Whether an id names a special election: `20270406-S01`. */
+export function isSpecialElection(id: string): boolean {
+  return /^\d{8}-S\d{2}$/.test(id);
+}
+
+/**
+ * The other elections a filing under this one could also be listed under.
+ *
+ * Only a special can share a filing. Two generals never do, so a general is
+ * compared with the specials alone, which keeps a million-row sweep cheap.
+ */
+export function electionsSharingFilings(id: string): string[] {
+  const specials = SPECIAL_ELECTIONS.map((s) => s.id).filter((s) => s !== id);
+  if (isSpecialElection(id)) return [...CYCLES.map((c) => c.id), ...specials];
+  return CYCLES.some((c) => c.id === id) ? specials : [];
+}
 
 /**
  * "Current" is the cycle now being contested, not simply the newest listed.
@@ -105,11 +144,19 @@ export function derivedCycleSql(alias = 't') {
     if (!/^[0-9A-Za-z-]+$/.test(v)) throw new Error(`unsafe cycle literal: ${v}`);
     return sql.raw(`'${v}'`);
   };
-  const branches = [...CYCLES]
-    .sort((x, y) => x.date.localeCompare(y.date))
-    .map((c) => sql`WHEN ${a}.txn_date <= ${lit(c.date)}::date THEN ${lit(c.id)}`);
+  const oldestFirst = [...CYCLES].sort((x, y) => x.date.localeCompare(y.date));
+  const branches = oldestFirst.map(
+    (c) => sql`WHEN ${a}.txn_date <= ${lit(c.date)}::date THEN ${lit(c.id)}`,
+  );
+  // A special's id opens with its election day, written so that text order is
+  // date order. The first general on or after that day is its cycle.
+  const specials = oldestFirst.map(
+    (c) => sql`WHEN left(${a}.election_cycle, 8) <= ${lit(c.id.slice(0, 8))} THEN ${lit(c.id)}`,
+  );
   return sql`
     CASE
+      WHEN ${a}.election_cycle LIKE '________-S__' THEN
+        CASE ${sql.join(specials, sql` `)} ELSE ${lit(CYCLES[0].id)} END
       WHEN ${a}.election_cycle IS NOT NULL AND ${a}.election_cycle NOT LIKE '8872-%'
         THEN ${a}.election_cycle
       WHEN ${a}.txn_date IS NULL THEN 'unknown'

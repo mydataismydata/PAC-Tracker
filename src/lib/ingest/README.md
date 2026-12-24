@@ -24,6 +24,19 @@ pnpm ingest cycle 20261103-GEN   # whole cycle, every committee and candidate
 pnpm ingest committee "<name>"   # one neighbourhood, then `expand` outward
 ```
 
+A special election is swept the same way under its own id, contributions first:
+
+```bash
+pnpm ingest cycle 20270406-S01 --from=2022-11-09
+pnpm ingest spending-cycle 20270406-S01 --from=2022-11-09
+```
+
+Its rows keep the special's id, and every cycle filter counts them toward the general
+cycle the election day falls in. The id has to be in `SPECIAL_ELECTIONS`
+(`src/lib/cycles.ts`) first, because the state lists some filings twice, once under a
+special and once under the general. The election id is part of the row hash, so the ingest
+hashes each row under the other elections as well and drops a filing it already holds.
+
 `sweepCycle()` exists because the obvious approach does not work. The row limit is 32767
 (Int16 — the `maxlength=5` on the form is misleading), and a larger result set is
 **truncated with no error**: you get exactly the cap and nothing says more existed.

@@ -11,6 +11,7 @@
  *     --from / --to / --scope=committee|candidate  (resume an interrupted sweep)
  *   pnpm ingest cycle 20261103-GEN               # sweep a whole state election cycle
  *     --from / --to / --scope=committee|candidate  (resume an interrupted sweep)
+ *   pnpm ingest cycle 20270406-S01               # a special election, same two sweeps; list it in src/lib/cycles.ts first
  *   pnpm ingest registry                         # sweep the state committee registry
  *   pnpm ingest committees                       # registrations + chairs/treasurers (active only)
  *   pnpm ingest solicitations                    # officeholders' Statements of Solicitation, and the committees they name
@@ -104,7 +105,7 @@ import type { SunbizRecord } from '@/lib/ingest/sunbiz/parse';
 import { VoterFocusAdapter } from '@/lib/ingest/voterfocus/adapter';
 import { VoterFocusClient } from '@/lib/ingest/voterfocus/client';
 import { VOTERFOCUS_COUNTIES, findCounty } from '@/lib/ingest/voterfocus/counties';
-import { cycleForYear } from '@/lib/cycles';
+import { cycleForYear, isSpecialElection, SPECIAL_ELECTIONS } from '@/lib/cycles';
 import { APP_URL, warmReports } from '@/lib/kym/warm';
 import { isOfficerPlaceholder, normalizeName } from '@/lib/normalize';
 import { EntityResolver } from '@/lib/ingest/resolve';
@@ -132,6 +133,19 @@ const minAmount = flags.min ? Number(flags.min) : undefined;
 
 function fmt(n: number | string) {
   return `$${Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+}
+
+/**
+ * Stop a sweep of a special election the app has not been told about.
+ *
+ * The ingest finds a filing listed under two elections by comparing it with the
+ * ones named in `SPECIAL_ELECTIONS`. A special missing from that list loads
+ * without the comparison running the other way on the next general sweep.
+ */
+function requireKnownSpecial(id: string) {
+  if (!isSpecialElection(id) || SPECIAL_ELECTIONS.some((s) => s.id === id)) return;
+  console.error(`${id} is a special election missing from SPECIAL_ELECTIONS in src/lib/cycles.ts. Add it, then sweep.`);
+  process.exit(1);
 }
 
 async function main() {
@@ -232,6 +246,7 @@ async function main() {
   }
 
   if (mode === 'spending-cycle') {
+    requireKnownSpecial(term || election);
     await ingestSpendingCycle(term || election, fl, { sourceId, jurisdictionId }, resolver);
     process.exit(0);
   }
@@ -265,6 +280,7 @@ async function main() {
   }
 
   if (mode === 'cycle') {
+    requireKnownSpecial(term || election);
     await ingestCycle(term || election, fl, { sourceId, jurisdictionId }, resolver);
     // The sweep rebuilds inline; verify like `ingest rebuild` does.
     process.exit((await runVerify()) ? 0 : 1);
@@ -628,7 +644,8 @@ async function ingestCycle(
         totalCreated += res.entitiesCreated;
         console.log(
           `  ${win.from}..${win.to}  ${String(win.rows.length).padStart(6)} rows -> ` +
-            `+${res.rowsInserted} txns, +${res.entitiesCreated} nodes${res.rowsExcluded ? `, ${res.rowsExcluded} interest/parking dropped` : ''}`,
+            `+${res.rowsInserted} txns, +${res.entitiesCreated} nodes${res.rowsExcluded ? `, ${res.rowsExcluded} interest/parking dropped` : ''}` +
+            `${res.rowsRelisted ? `, ${res.rowsRelisted} held under another election` : ''}`,
         );
       }
     }
@@ -1234,7 +1251,8 @@ async function ingestSpendingCycle(
         console.log(
           `  ${win.from}..${win.to}  ${String(win.rows.length).padStart(6)} rows -> ` +
             `+${res.rowsInserted} txns, +${res.entitiesCreated} nodes${res.rowsExcluded ? `, ${res.rowsExcluded} interest/parking dropped` : ''}` +
-            `${res.rowsMirrored ? `, ${res.rowsMirrored} mirrored` : ''}`,
+            `${res.rowsMirrored ? `, ${res.rowsMirrored} mirrored` : ''}` +
+            `${res.rowsRelisted ? `, ${res.rowsRelisted} held under another election` : ''}`,
         );
       }
     }

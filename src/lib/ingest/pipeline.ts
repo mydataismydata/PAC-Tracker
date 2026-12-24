@@ -71,6 +71,8 @@ export interface IngestResult {
   rowsSkipped: number;
   /** Rows dropped as money the graph does not track: interest income, treasury parking. */
   rowsExcluded: number;
+  /** Rows dropped because the same filing is held under another election. */
+  rowsRelisted: number;
   /** Rows already stored whose missing election cycle this run filled in. */
   rowsRepaired: number;
   /** Expenditures dropped because the recipient already filed the same money. */
@@ -300,6 +302,60 @@ export function isNonPoliticalMoney(
 }
 
 /**
+ * The rows of a batch whose filing is already held under another election.
+ *
+ * The state lists some committee filings twice, once under a special election
+ * and once under the general, alike in every field but the election id. The id
+ * is part of the row hash, so the hash alone lets both in and counts the money
+ * twice. Whichever listing is held stays, and this one is dropped.
+ *
+ * A payment that mirror collapse removed counts as held while the receipt it
+ * was paired with is still on file. Its other listing would otherwise arrive,
+ * find that receipt spoken for, and be stored as a second payment. A listing
+ * the state withdrew does not count: that filing moved here, and this is now
+ * its only copy.
+ *
+ * A filer who retyped the second listing ("ONE ROCKET ROAD" for "1 ROCKET
+ * ROAD") defeats the hash, and no loose match is safe: a party committee splits
+ * one invoice into equal shares, one per candidate, alike in all but the
+ * purpose. Those are reviewed by hand and left as tombstones under
+ * `RELISTED_REASON`, which keeps each one out here.
+ */
+const RELISTED_REASON = 'listed under another election too';
+
+async function heldUnderAnotherElection(
+  db: Db,
+  rows: { rowHash: string; otherListingHashes?: string[] }[],
+): Promise<Set<string>> {
+  const CHUNK = 20_000;
+  const wanted = [...new Set(rows.flatMap((r) => r.otherListingHashes ?? []))];
+  // Only the state feed lists a filing twice; every other source stops here.
+  if (wanted.length === 0) return new Set();
+  const held = new Set<string>();
+  for (let i = 0; i < wanted.length; i += CHUNK) {
+    const hashes = sql`${sql.param(wanted.slice(i, i + CHUNK))}::text[]`;
+    const found = await db.execute<{ hash: string }>(sql`
+      SELECT t.source_row_hash AS hash FROM transactions t
+       WHERE t.source_row_hash = ANY(${hashes})
+      UNION
+      SELECT d.source_row_hash FROM transaction_tombstones d
+       WHERE d.source_row_hash = ANY(${hashes}) AND d.paired_hash IS NOT NULL
+         AND EXISTS (SELECT 1 FROM transactions c WHERE c.source_row_hash = d.paired_hash)
+    `);
+    for (const f of found) held.add(f.hash);
+  }
+  const relisted = new Set(
+    rows.filter((r) => r.otherListingHashes?.some((h) => held.has(h))).map((r) => r.rowHash),
+  );
+  const reviewed = await db.execute<{ hash: string }>(sql`
+    SELECT source_row_hash AS hash FROM transaction_tombstones WHERE reason = ${RELISTED_REASON}
+  `);
+  const known = new Set(reviewed.map((d) => d.hash));
+  for (const r of rows) if (known.has(r.rowHash)) relisted.add(r.rowHash);
+  return relisted;
+}
+
+/**
  * Persist a batch of parsed contribution rows.
  *
  * Resolution runs row-by-row because each resolution can create an entity that
@@ -317,9 +373,15 @@ export async function ingestContributionRows(
   let inserted = 0;
   let skipped = 0;
   let excluded = 0;
+  let relisted = 0;
   const touched = new Set<string>();
+  const heldElsewhere = await heldUnderAnotherElection(db, rows);
 
   for (const row of rows) {
+    if (heldElsewhere.has(row.rowHash)) {
+      relisted++;
+      continue;
+    }
     if (isNonPoliticalMoney('contribution', row.typeCode, row.inkindDescription, row.contributorRaw)) {
       excluded++;
       continue;
@@ -396,6 +458,7 @@ export async function ingestContributionRows(
     rowsInserted: inserted,
     rowsSkipped: skipped,
     rowsExcluded: excluded,
+    rowsRelisted: relisted,
     // The state feed has always carried its cycle, and the rows that predate
     // that were backfilled once, so there is nothing here left to repair.
     rowsRepaired: 0,
@@ -445,9 +508,15 @@ export async function ingestTransactionRows(
   let repaired = 0;
   let mirrored = 0;
   let excluded = 0;
+  let relisted = 0;
   const touched = new Set<string>();
+  const heldElsewhere = await heldUnderAnotherElection(db, rows);
 
   for (const row of rows) {
+    if (heldElsewhere.has(row.rowHash)) {
+      relisted++;
+      continue;
+    }
     if (isNonPoliticalMoney(row.direction, row.typeCode, row.description, row.counterpartyRaw)) {
       excluded++;
       continue;
@@ -627,6 +696,7 @@ export async function ingestTransactionRows(
     rowsInserted: inserted,
     rowsSkipped: skipped,
     rowsExcluded: excluded,
+    rowsRelisted: relisted,
     rowsRepaired: repaired,
     rowsMirrored: mirrored,
     entitiesCreated: stats.created - before,

@@ -74,6 +74,11 @@ export interface RawTransactionRow {
   electionCycle?: string;
 
   rowHash: string;
+  /**
+   * This filing's hash under each other election it could be listed under.
+   * Only the state feed sets it; see `electionsSharingFilings`.
+   */
+  otherListingHashes?: string[];
 }
 
 /** Resolve the (from, to) pair a row implies. */

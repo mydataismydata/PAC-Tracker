@@ -8,6 +8,7 @@
 
 import { createHash } from 'node:crypto';
 import { splitTypeTag, looksTruncated, splitPersonName } from '@/lib/normalize';
+import { electionsSharingFilings } from '@/lib/cycles';
 import type { RawTransactionRow } from '../types';
 
 /** Column header emitted by `contrib.exe` with `queryformat=2`. */
@@ -55,6 +56,8 @@ export interface RawContributionRow {
 
   /** Stable dedupe key across re-ingests of the same underlying filing. */
   rowHash: string;
+  /** This filing's hash under each other election it could be listed under. */
+  otherListingHashes?: string[];
 }
 
 /**
@@ -136,6 +139,7 @@ export function parseContributionTsv(
   const rows: RawContributionRow[] = [];
   let skipped = 0;
   let headerSeen = false;
+  const otherElections = electionsSharingFilings(opts.electionCycle);
 
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -175,6 +179,17 @@ export function parseContributionTsv(
     const { name: recipientName, typeTag } = splitTypeTag(recipientRaw);
     const { city, state, zip } = parseCityStateZip(cityStateZipCell);
     const date = parseFlDate(dateCell);
+    const hashUnder = (election: string) =>
+      hashRow([
+        election,
+        recipientName,
+        contributorRaw,
+        amount,
+        date ?? '',
+        typeCell,
+        addressCell,
+        cityStateZipCell,
+      ]);
 
     rows.push({
       recipientRaw,
@@ -192,16 +207,8 @@ export function parseContributionTsv(
       occupation: occupationCell || null,
       inkindDescription: inkindCell || null,
       electionCycle: opts.electionCycle,
-      rowHash: hashRow([
-        opts.electionCycle,
-        recipientName,
-        contributorRaw,
-        amount,
-        date ?? '',
-        typeCell,
-        addressCell,
-        cityStateZipCell,
-      ]),
+      rowHash: hashUnder(opts.electionCycle),
+      otherListingHashes: otherElections.map(hashUnder),
     });
   }
 
@@ -243,6 +250,7 @@ export function parseExpenditureTsv(
   const rows: RawTransactionRow[] = [];
   let skipped = 0;
   let headerSeen = false;
+  const otherElections = electionsSharingFilings(opts.electionCycle);
 
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -278,6 +286,18 @@ export function parseExpenditureTsv(
     const { typeTag } = splitTypeTag(filerRaw);
     const { city, state, zip } = parseCityStateZip(cityStateZipCell);
     const date = parseFlDate(dateCell);
+    const hashUnder = (election: string) =>
+      hashRow([
+        'expenditure',
+        election,
+        filerRaw,
+        payeeRaw,
+        amount,
+        date ?? '',
+        purposeCell,
+        addressCell,
+        cityStateZipCell,
+      ]);
 
     rows.push({
       filerRaw,
@@ -309,17 +329,8 @@ export function parseExpenditureTsv(
       occupation: null,
 
       electionCycle: opts.electionCycle,
-      rowHash: hashRow([
-        'expenditure',
-        opts.electionCycle,
-        filerRaw,
-        payeeRaw,
-        amount,
-        date ?? '',
-        purposeCell,
-        addressCell,
-        cityStateZipCell,
-      ]),
+      rowHash: hashUnder(opts.electionCycle),
+      otherListingHashes: otherElections.map(hashUnder),
     });
   }
 
